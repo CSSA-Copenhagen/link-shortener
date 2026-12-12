@@ -1,11 +1,12 @@
-// Applies fork-only branding before `pnpm build`: the site title, the icons and the sidebar. The
-// upstream files are patched in the CI checkout instead of being edited in git, because a sync from
-// upstream prefers upstream's side of any conflict and would silently drop such edits. Each patch
-// fails the build when its anchor is gone, so an upstream refactor never ships unbranded by accident.
-// Run it from the repository root.
+// Run from the repository root to apply fork customizations before building.
+import { execFileSync } from 'node:child_process'
 import { copyFileSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
 
 const SITE_TITLE = 'CSSA Copenhagen Links'
+const patches = ['.github/patches/admin-email-list.patch']
+
+execFileSync('git', ['apply', '--check', ...patches], { stdio: 'inherit' })
+execFileSync('git', ['apply', ...patches], { stdio: 'inherit' })
 
 function patch(file, from, to) {
   const source = readFileSync(file, 'utf8')

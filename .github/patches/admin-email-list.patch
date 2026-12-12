@@ -1,0 +1,221 @@
+diff --git a/.env.example b/.env.example
+index 345f403..df6827c 100644
+--- a/.env.example
++++ b/.env.example
+@@ -57,6 +57,9 @@ NUXT_CF_ACCESS_AUD=
+ # Comma-separated Cloudflare Access emails treated as admin (see all links, manage owners, run backup/migration).
+ # site-token and access-service auth are always admin regardless of this list.
+ NUXT_ADMIN_EMAILS=
++# A Zero Trust email list ID overrides NUXT_ADMIN_EMAILS for Access users.
++# NUXT_CF_API_TOKEN needs Zero Trust Read on NUXT_CF_ACCOUNT_ID. Membership is cached for 60 seconds.
++NUXT_ADMIN_EMAIL_LIST_ID=
+ NUXT_SAFE_BROWSING_DOH=
+ NUXT_WEBHOOK_URL=
+ # Use an encrypted secret on either platform.
+diff --git a/nuxt.config.ts b/nuxt.config.ts
+index 60319d1..5ce4822 100644
+--- a/nuxt.config.ts
++++ b/nuxt.config.ts
+@@ -20,6 +20,7 @@ export default defineNuxtConfig({
+     cfAccessTeamDomain: '',
+     cfAccessAud: '',
+     adminEmails: '',
++    adminEmailListId: '',
+     redirectStatusCode: '301',
+     linkCacheTtl: 60,
+     redirectWithQuery: false,
+diff --git a/server/middleware/2.auth.ts b/server/middleware/2.auth.ts
+index a047e7e..cc9523e 100644
+--- a/server/middleware/2.auth.ts
++++ b/server/middleware/2.auth.ts
+@@ -21,6 +21,15 @@ export default eventHandler(async (event) => {
+         event.context,
+         mapCloudflareAccessIdentity(accessIdentity, getRequestURL(event).hostname),
+       )
++      const config = useRuntimeConfig(event)
++      if (accessIdentity.kind === 'user' && config.adminEmailListId) {
++        event.context.adminListMember = await isAdminListMember(
++          config.cfAccountId,
++          config.adminEmailListId,
++          config.cfApiToken,
++          accessIdentity.userEmail,
++        )
++      }
+       if (ADMIN_ONLY_ROUTES.test(getRequestURL(event).pathname) && !isAdmin(event)) {
+         throw createError({
+           status: 403,
+diff --git a/server/utils/admin-list.ts b/server/utils/admin-list.ts
+new file mode 100644
+index 0000000..f7a921b
+--- /dev/null
++++ b/server/utils/admin-list.ts
+@@ -0,0 +1,54 @@
++interface ListPage {
++  success: boolean
++  result: { value: string }[]
++  result_info?: { total_pages?: number, per_page?: number }
++}
++
++// Cache only completed reads. Workers cannot share pending fetches between requests.
++let cache: { accountId: string, listId: string, expires: number, emails: Set<string> } | undefined
++
++async function readEmails(accountId: string, listId: string, token: string): Promise<Set<string>> {
++  const url = new URL(`https://api.cloudflare.com/client/v4/accounts/${encodeURIComponent(accountId)}/gateway/lists/${encodeURIComponent(listId)}/items`)
++  const pageSize = 100
++  url.searchParams.set('per_page', String(pageSize))
++  const emails = new Set<string>()
++  const signal = AbortSignal.timeout(5000)
++  for (let page = 1; ; page++) {
++    url.searchParams.set('page', String(page))
++    const response = await fetch(url, {
++      headers: { Authorization: `Bearer ${token}` },
++      redirect: 'error',
++      signal,
++    })
++    if (!response.ok)
++      throw new Error(`HTTP ${response.status}`)
++    const data = await response.json() as ListPage
++    if (data.success !== true || !Array.isArray(data.result))
++      throw new Error('Invalid list response')
++    for (const item of data.result)
++      emails.add(item.value.trim().toLowerCase())
++    const pages = data.result_info?.total_pages
++    if (pages !== undefined ? page >= pages : data.result.length < (data.result_info?.per_page ?? pageSize))
++      return emails
++  }
++}
++
++export async function isAdminListMember(accountId: string, listId: string, token: string, email: string): Promise<boolean> {
++  if (!accountId || !listId || !token || !email)
++    return false
++  const now = Date.now()
++  const normalized = email.trim().toLowerCase()
++  if (cache && cache.accountId === accountId && cache.listId === listId && now < cache.expires)
++    return cache.emails.has(normalized)
++
++  let emails: Set<string>
++  try {
++    emails = await readEmails(accountId, listId, token)
++  }
++  catch {
++    console.warn('Could not read the Zero Trust admin email list')
++    emails = new Set()
++  }
++  cache = { accountId, listId, expires: now + 60_000, emails }
++  return emails.has(normalized)
++}
+diff --git a/server/utils/ownership.ts b/server/utils/ownership.ts
+index 2361837..f3c144d 100644
+--- a/server/utils/ownership.ts
++++ b/server/utils/ownership.ts
+@@ -18,6 +18,9 @@ export function isAdmin(event: H3Event): boolean {
+   if (authMethod === 'site-token' || authMethod === 'access-service')
+     return true
+ 
++  if (useRuntimeConfig(event).adminEmailListId)
++    return authMethod === 'access-user' && event.context.adminListMember === true
++
+   const userEmail = event.context.userEmail
+   if (typeof userEmail !== 'string' || !userEmail)
+     return false
+diff --git a/shared/types/cloudflare.d.ts b/shared/types/cloudflare.d.ts
+index 2f7186d..a5f374c 100644
+--- a/shared/types/cloudflare.d.ts
++++ b/shared/types/cloudflare.d.ts
+@@ -3,6 +3,7 @@ declare module 'h3' {
+     authMethod?: import('./auth').AuthMethod
+     userID?: string
+     userEmail?: string
++    adminListMember?: boolean
+     cloudflare: {
+       request: Request<unknown, IncomingRequestCfProperties>
+       env: Cloudflare.Env
+diff --git a/tests/api/link-ownership.spec.ts b/tests/api/link-ownership.spec.ts
+index ef09489..95c2b35 100644
+--- a/tests/api/link-ownership.spec.ts
++++ b/tests/api/link-ownership.spec.ts
+@@ -103,6 +103,32 @@ describe('link ownership: session and admin-only endpoints', { concurrent: false
+     expect(await adminVerify.json()).toMatchObject({ userEmail: TEST_ADMIN_EMAIL, isAdmin: true, accessEnabled: true })
+   })
+ 
++  it('uses only the configured Zero Trust list for Access user admin privileges', async () => {
++    await fetchAsUser('/api/verify', ALICE) // Install the signed Access identity fixture.
++    const originalFetch = globalThis.fetch
++    const { NUXT_CF_ACCOUNT_ID, NUXT_CF_API_TOKEN, NUXT_ADMIN_EMAIL_LIST_ID } = env
++    env.NUXT_ADMIN_EMAIL_LIST_ID = 'dev-team'
++    env.NUXT_CF_ACCOUNT_ID = 'test-account'
++    env.NUXT_CF_API_TOKEN = 'test-list-token'
++    globalThis.fetch = (input, init) => {
++      if (String(input).startsWith('https://api.cloudflare.com/client/v4/accounts/test-account/gateway/lists/dev-team/items?'))
++        return Promise.resolve(Response.json({ success: true, result: [{ value: ALICE }] }))
++      return originalFetch(input, init)
++    }
++    try {
++      expect(await (await fetchAsUser('/api/verify', ALICE)).json()).toMatchObject({ isAdmin: true })
++      expect((await fetchAsUser('/api/link/owners', ALICE)).status).toBe(200)
++      expect((await fetchAsUser('/api/link/owners', TEST_ADMIN_EMAIL)).status).toBe(403)
++      expect((await fetchWithAuth('/api/link/owners')).status).toBe(200)
++    }
++    finally {
++      globalThis.fetch = originalFetch
++      env.NUXT_ADMIN_EMAIL_LIST_ID = NUXT_ADMIN_EMAIL_LIST_ID ?? ''
++      env.NUXT_CF_ACCOUNT_ID = NUXT_CF_ACCOUNT_ID ?? ''
++      env.NUXT_CF_API_TOKEN = NUXT_CF_API_TOKEN ?? ''
++    }
++  })
++
+   it('rejects proxy configuration by a regular user', async () => {
+     const link = { url: 'https://example.com', slug: trackSlug(`proxy-${crypto.randomUUID()}`), proxy: true }
+     expect((await postJsonAsUser('/api/link/create', ALICE, link)).status).toBe(403)
+diff --git a/tests/unit/admin-list.spec.ts b/tests/unit/admin-list.spec.ts
+new file mode 100644
+index 0000000..5664bc3
+--- /dev/null
++++ b/tests/unit/admin-list.spec.ts
+@@ -0,0 +1,46 @@
++import { afterEach, describe, expect, it, vi } from 'vitest'
++import { isAdminListMember } from '../../server/utils/admin-list'
++
++function page(values: string[], totalPages = 1) {
++  return Response.json({ success: true, result: values.map(value => ({ value })), result_info: { total_pages: totalPages } })
++}
++
++afterEach(() => {
++  vi.unstubAllGlobals()
++  vi.useRealTimers()
++})
++
++describe('membership in the Zero Trust admin email list', () => {
++  it('reads all pages, caches memberships for 60 seconds and revokes removed users', async () => {
++    vi.useFakeTimers({ toFake: ['Date'] })
++    const fetchList = vi.fn<typeof fetch>()
++      .mockResolvedValueOnce(page(['other@example.com'], 2))
++      .mockResolvedValueOnce(page([' Member@Example.com '], 2))
++      .mockResolvedValueOnce(page([]))
++    vi.stubGlobal('fetch', fetchList)
++    const member = () => isAdminListMember('account', 'membership', 'token', 'MEMBER@example.com')
++    expect(await member()).toBe(true)
++    expect(await member()).toBe(true)
++    expect(fetchList).toHaveBeenCalledTimes(2)
++    const [url, options] = fetchList.mock.calls[1]!
++    expect(String(url)).toBe('https://api.cloudflare.com/client/v4/accounts/account/gateway/lists/membership/items?per_page=100&page=2')
++    expect(options?.headers).toEqual({ Authorization: 'Bearer token' })
++    vi.advanceTimersByTime(60_000)
++    expect(await member()).toBe(false)
++  })
++
++  it('denies membership after expiry when a later page fails, including users on the first page', async () => {
++    vi.useFakeTimers({ toFake: ['Date'] })
++    const fetchList = vi.fn<typeof fetch>()
++      .mockResolvedValueOnce(page(['member@example.com']))
++      .mockResolvedValueOnce(page(['member@example.com'], 2))
++      .mockResolvedValueOnce(new Response(null, { status: 403 }))
++    vi.stubGlobal('fetch', fetchList)
++    const member = () => isAdminListMember('account', 'failure', 'token', 'member@example.com')
++    expect(await member()).toBe(true)
++    vi.advanceTimersByTime(60_000)
++    expect(await member()).toBe(false)
++    expect(await member()).toBe(false)
++    expect(fetchList).toHaveBeenCalledTimes(3)
++  })
++})
