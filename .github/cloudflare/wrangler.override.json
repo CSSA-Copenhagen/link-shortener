@@ -10,8 +10,9 @@
   ],
   "vars": {
     "NUXT_CF_ACCOUNT_ID": "60cbfd51773bfcc831487aeef7aebd64",
-    "NUXT_CF_ACCESS_TEAM_DOMAIN": "https://summer-forest-9b6c.cloudflareaccess.com",
+    "NUXT_CF_ACCESS_TEAM_DOMAIN": "https://cssa-copenhagen.cloudflareaccess.com",
     "NUXT_CF_ACCESS_AUD": "143db2f1caa28c31a77234ca10b54327a56437dea8d73765e8c625d242c9f1c2",
+    "NUXT_ADMIN_EMAIL_LIST_ID": "7e8217a0-c7df-455e-b393-6eb280b6b7c7",
     "NUXT_PUBLIC_HOME_URL": "https://www.cssa.dk",
     "NUXT_NOT_FOUND_REDIRECT": "https://www.cssa.dk",
     "NUXT_OUTBOUND_TRUSTED_ORIGINS": "https://www.cssa.dk,https://static.cssa.dk,https://github.com"
