@@ -13,8 +13,7 @@
     "NUXT_CF_ACCESS_TEAM_DOMAIN": "https://summer-forest-9b6c.cloudflareaccess.com",
     "NUXT_CF_ACCESS_AUD": "143db2f1caa28c31a77234ca10b54327a56437dea8d73765e8c625d242c9f1c2",
     "NUXT_PUBLIC_HOME_URL": "https://www.cssa.dk",
-    "NUXT_NOT_FOUND_REDIRECT": "https://www.cssa.dk",
-    "NUXT_OUTBOUND_TRUSTED_ORIGINS": "https://www.cssa.dk,https://static.cssa.dk,https://github.com"
+    "NUXT_NOT_FOUND_REDIRECT": "https://www.cssa.dk"
   },
   "observability": {
     "enabled": true,
