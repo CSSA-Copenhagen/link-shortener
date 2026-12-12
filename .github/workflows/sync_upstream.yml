@@ -45,10 +45,22 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
 
+      # A short-lived token from the organization's own GitHub App, so that pushing doesn't depend on
+      # anyone's personal access token. The App needs Contents and Workflows write permissions.
+      - name: Create GitHub App token
+        id: app_token
+        if: vars.SYNC_APP_CLIENT_ID != ''
+        uses: actions/create-github-app-token@v3
+        with:
+          client-id: ${{ vars.SYNC_APP_CLIENT_ID }}
+          private-key: ${{ secrets.SYNC_APP_PRIVATE_KEY }}
+          permission-contents: write
+          permission-workflows: write
+
       - name: Define push helper
         run: |
           cat > "$RUNNER_TEMP/push_with_fallback.sh" <<'EOF'
-          # GITHUB_TOKEN cannot push workflow file changes, so try the PATs first and move on when one is rejected.
+          # GITHUB_TOKEN cannot push workflow file changes, so try the GitHub App token first and fall back to GITHUB_TOKEN.
           # Resetting extraheader stops git from sending the GITHUB_TOKEN persisted by checkout instead of the URL token.
           push_failure_reason() {
             case "$1" in
@@ -65,7 +77,7 @@ jobs:
           # Each rejected token leaves a warning annotation; the final error lists every reason on the run page
           push_with_fallback() {
             local name token output reason summary=""
-            for name in GH_PAT GH_TOKEN GITHUB_TOKEN; do
+            for name in APP_TOKEN GITHUB_TOKEN; do
               token="${!name}"
               if [ -z "$token" ]; then
                 echo "   ⏭️  $name is not configured"
@@ -122,8 +134,7 @@ jobs:
         id: push_main
         if: steps.check_changes.outputs.has_changes == 'true'
         env:
-          GH_PAT: ${{ secrets.GH_PAT }}
-          GH_TOKEN: ${{ secrets.GH_TOKEN }}
+          APP_TOKEN: ${{ steps.app_token.outputs.token }}
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           echo "📤 Pushing main branch changes..."
@@ -135,8 +146,7 @@ jobs:
       - name: Sync tags
         id: sync_tags
         env:
-          GH_PAT: ${{ secrets.GH_PAT }}
-          GH_TOKEN: ${{ secrets.GH_TOKEN }}
+          APP_TOKEN: ${{ steps.app_token.outputs.token }}
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           source "$RUNNER_TEMP/push_with_fallback.sh"
@@ -213,8 +223,8 @@ jobs:
               else
                 echo "$target_tag (contains workflow files)" >> "$RUNNER_TEMP/failed_tags"
                 echo "   ❌ ERROR: Tag $target_tag contains workflow files and cannot be pushed"
-                echo "   This tag requires a Personal Access Token with 'workflow' permissions."
-                echo "   Please check the GH_PAT and GH_TOKEN secrets or manually push this tag."
+                echo "   This tag requires a GitHub App token with 'workflows' permission."
+                echo "   Please check SYNC_APP_CLIENT_ID and SYNC_APP_PRIVATE_KEY or manually push this tag."
                 exit 1
               fi
             else
@@ -273,7 +283,7 @@ jobs:
         id: report
         if: always()
         env:
-          FAILED_STEP: ${{ steps.fetch_upstream.outcome == 'failure' && 'Fetch upstream changes' || steps.sync_branch.outcome == 'failure' && 'Sync main branch' || steps.push_main.outcome == 'failure' && 'Push main branch changes' || steps.sync_tags.outcome == 'failure' && 'Sync tags' || '' }}
+          FAILED_STEP: ${{ steps.app_token.outcome == 'failure' && 'Create GitHub App token' || steps.fetch_upstream.outcome == 'failure' && 'Fetch upstream changes' || steps.sync_branch.outcome == 'failure' && 'Sync main branch' || steps.push_main.outcome == 'failure' && 'Push main branch changes' || steps.sync_tags.outcome == 'failure' && 'Sync tags' || '' }}
         run: |
           # Keep the push short: long lists stay in the run log
           write_section() {
