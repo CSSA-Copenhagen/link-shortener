@@ -44,11 +44,6 @@ export const useDashboardAnalysisStore = defineStore('dashboard-analysis', () =>
     filters.value = next
   }
 
-  function clearUtmSource() {
-    filters.value = { ...filters.value }
-    delete filters.value.utm_source
-  }
-
   function clearFilters() {
     filters.value = {}
   }

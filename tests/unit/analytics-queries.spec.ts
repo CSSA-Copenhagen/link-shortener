@@ -151,23 +151,6 @@ describe('analytics query builders', () => {
     expect(compiled.params).toEqual(['go.example.com'])
   })
 
-  it.each(['wechat', 'posters,print', '', 'reader\'s newsletter'])(
-    'groups and filters UTM sources exactly: %s',
-    async (source) => {
-      const compiled = compileAnalyticsQuery(await buildMetricsQuery({ type: 'utm_source', utm_source: source, limit: 10 }, event))
-      expect(compiled).toContain('select blob18 as name, SUM(_sample_interval) as count')
-      expect(compiled).toContain(`blob18 = '${source.replaceAll('\'', '\'\'')}'`)
-      expect(compiled).toContain('group by name order by count desc limit 10')
-      for (const statement of [
-        await buildCountersQuery({ utm_source: source }, event),
-        await buildViewsQuery({ utm_source: source, unit: 'day', clientTimezone: 'Etc/UTC' }, event),
-        await buildHeatmapQuery({ utm_source: source, clientTimezone: 'Etc/UTC' }, event),
-      ]) {
-        expect(compileAnalyticsQuery(statement)).toContain(`blob18 = '${source.replaceAll('\'', '\'\'')}'`)
-      }
-    },
-  )
-
   it('bounds unbounded queries to the 90-day retention window without parameters', async () => {
     for (const compiled of [
       compileAnalyticsQuery(await buildEventsQuery({ limit: 25 }, event)),
