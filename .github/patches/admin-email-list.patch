@@ -1,5 +1,5 @@
 diff --git a/.env.example b/.env.example
-index 28ca0ea..7db3026 100644
+index 1fbffe9..a573d48 100644
 --- a/.env.example
 +++ b/.env.example
 @@ -46,6 +46,12 @@ SINK_CF_ACCESS_AUD=
@@ -16,7 +16,7 @@ index 28ca0ea..7db3026 100644
  SINK_WEBHOOK_URL=
  # Set as an encrypted secret.
 diff --git a/cloudflare.config.ts b/cloudflare.config.ts
-index 1307ee7..1156e15 100644
+index 64bcb63..2e15dc0 100644
 --- a/cloudflare.config.ts
 +++ b/cloudflare.config.ts
 @@ -27,6 +27,8 @@ const SERVER_RUNTIME_VAR_NAMES = [
@@ -29,35 +29,35 @@ index 1307ee7..1156e15 100644
    'WEBHOOK_URL',
    'REDIRECT_STATUS_CODE',
 diff --git a/server/config/runtime.ts b/server/config/runtime.ts
-index 64a6185..f0a380c 100644
+index 685c663..32f2120 100644
 --- a/server/config/runtime.ts
 +++ b/server/config/runtime.ts
-@@ -19,6 +19,9 @@ export interface ServerRuntimeConfig {
+@@ -21,6 +21,9 @@ export interface ServerRuntimeConfig {
    cfAccessTeamDomain: string
    cfAccessAud: string
    adminEmails: string
 +  adminEmailListId: string
 +  cfAccountId: string
 +  cfApiToken: string
-   redirectStatusCode: string
+   redirectStatusCode: number
    linkCacheTtl: number
    redirectWithQuery: boolean
-@@ -138,6 +141,9 @@ export function getRuntimeConfigFromEnv(rawEnv?: unknown): ServerRuntimeConfig {
+@@ -157,6 +160,9 @@ export function getRuntimeConfigFromEnv(rawEnv?: unknown): ServerRuntimeConfig {
      cfAccessTeamDomain: readString(env, keysFor('CF_ACCESS_TEAM_DOMAIN')),
      cfAccessAud: readString(env, keysFor('CF_ACCESS_AUD')),
      adminEmails: readString(env, keysFor('ADMIN_EMAILS')),
 +    adminEmailListId: readString(env, keysFor('ADMIN_EMAIL_LIST_ID')),
 +    cfAccountId: readString(env, keysFor('CF_ACCOUNT_ID')),
 +    cfApiToken: readString(env, keysFor('CF_API_TOKEN')),
-     redirectStatusCode: readString(env, keysFor('REDIRECT_STATUS_CODE'), '301'),
+     redirectStatusCode: readRedirectStatusCode(env, keysFor('REDIRECT_STATUS_CODE')),
      linkCacheTtl: readNumber(env, keysFor('LINK_CACHE_TTL'), 60),
      redirectWithQuery: readBoolean(env, keysFor('REDIRECT_WITH_QUERY'), false),
 diff --git a/server/middleware/2.auth.ts b/server/middleware/2.auth.ts
-index 41220a3..7c27cf9 100644
+index 24986e2..e4cc89e 100644
 --- a/server/middleware/2.auth.ts
 +++ b/server/middleware/2.auth.ts
-@@ -4,6 +4,7 @@ import { defineMiddleware } from 'nitro'
- import { createError, getHeader, getRequestURL, setResponseHeader } from 'nitro/h3'
+@@ -2,6 +2,7 @@ import { defineMiddleware } from 'nitro'
+ import { createError, getHeader, getRequestURL } from 'nitro/h3'
  
  import { getRuntimeConfig } from '../config/runtime'
 +import { isAdminListMember } from '../utils/admin-list'
@@ -202,7 +202,7 @@ index 6bf42a3..9bfab81 100644
        NUXT_LINK_CACHE_TTL?: string
        NUXT_REDIRECT_WITH_QUERY?: string
 diff --git a/tests/api/link-ownership.spec.ts b/tests/api/link-ownership.spec.ts
-index 487137f..2ee599c 100644
+index 98c9910..31a35eb 100644
 --- a/tests/api/link-ownership.spec.ts
 +++ b/tests/api/link-ownership.spec.ts
 @@ -119,6 +119,37 @@ describe('link ownership: session and admin-only endpoints', { concurrent: false

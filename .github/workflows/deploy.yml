@@ -69,7 +69,7 @@ jobs:
         run: |
           trap 'cp .github/cloudflare/deploy.env .env' EXIT
           printf 'SINK_SITE_TOKEN=%s\n' "$(openssl rand -hex 32)" > .env
-          pnpm test --run tests/api/stats.spec.ts tests/unit/analytics-queries.spec.ts tests/unit/cloudflare-utils.spec.ts
+          pnpm test --run tests/api/stats.spec.ts tests/unit/analytics-queries.spec.ts tests/unit/analytics.spec.ts
           pnpm test --run tests/unit/admin-list.spec.ts tests/api/link-ownership.spec.ts -t 'Zero Trust'
           pnpm test --run tests/unit/dashboard-query.spec.ts -t 'analysis dashboard query'
 
